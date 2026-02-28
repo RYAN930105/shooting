@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>職業槍法練習器 - 菁英版</title>
+    <style>
+        body {
+            margin: 0; padding: 0;
+            display: flex; justify-content: center; align-items: center;
+            height: 100vh; background-color: #1a1a1a;
+            color: white; font-family: 'Microsoft JhengHei', sans-serif;
+            overflow: hidden; cursor: crosshair;
+        }
+
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 50px rgba(0,0,0,0.8);
+            border: 2px solid #444;
+        }
+
+        canvas { display: block; background-color: #000; }
+
+        .hud {
+            position: absolute; top: 15px; padding: 8px 20px;
+            background: rgba(0,0,0,0.7); border-radius: 30px;
+            pointer-events: none; font-size: 18px; border: 1px solid #555;
+            letter-spacing: 1px;
+        }
+        #score-hud { left: 15px; color: #00ffcc; }
+        #timer-hud { right: 15px; color: #ff4444; font-weight: bold; }
+
+        #abort-btn {
+            position: absolute; bottom: 15px; left: 15px;
+            padding: 8px 15px; background: rgba(255, 0, 0, 0.3);
+            color: #ffcccc; border: 1px solid #ff4444; border-radius: 5px;
+            cursor: pointer; font-size: 14px; transition: all 0.2s;
+            display: none;
+        }
+        #abort-btn:hover { background: rgba(255, 0, 0, 0.6); color: white; }
+
+        #overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85);
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            z-index: 10; text-align: center;
+        }
+
+        .panel { padding: 30px; border-radius: 15px; background: rgba(255,255,255,0.05); }
+
+        h1 { margin: 0 0 20px 0; font-size: 42px; text-shadow: 0 0 10px #00ffcc; }
+        .info-text { color: #aaa; margin-bottom: 25px; line-height: 1.6; }
+
+        .btn-group { display: flex; gap: 15px; justify-content: center; }
+
+        .menu-btn {
+            padding: 15px 40px; font-size: 18px; background: #00ffcc; color: #111;
+            border: none; border-radius: 5px; cursor: pointer; font-weight: bold;
+            transition: transform 0.1s, background 0.2s;
+        }
+        .menu-btn:hover { background: #00ccaa; transform: scale(1.05); }
+        .secondary-btn { background: #555; color: white; }
+        .secondary-btn:hover { background: #777; }
+
+        #leaderboard {
+            margin: 20px auto; border-collapse: collapse; width: 450px;
+            background: rgba(0,0,0,0.3); font-size: 14px;
+        }
+        #leaderboard th, #leaderboard td {
+            border-bottom: 1px solid #444; padding: 10px;
+        }
+        #leaderboard th { color: #00ffcc; }
+
+        #loading-msg { font-size: 24px; color: #00ffcc; animation: blink 1s infinite; }
+        @keyframes blink { 50% { opacity: 0; } }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <div id="score-hud" class="hud">分數: 0</div>
+        <div id="timer-hud" class="hud">時間: 30.0s</div>
+        
+        <button id="abort-btn" onclick="endGame()">終止遊戲</button>
+
+        <canvas id="gameCanvas" width="800" height="500"></canvas>
+
+        <div id="overlay">
+            <div id="loading-msg">資源加載中...</div>
+            
+            <div id="start-scene" class="panel" style="display:none;">
+                <h1>職業槍法練習器</h1>
+                <p class="info-text">
+                    擊中頭部: <span style="color:#00ffcc">+200</span> <br>
+                    擊中身體: +100 / 射歪: -50<br>
+                    中途想放棄可點選左下角終止！
+                </p>
+                <button class="menu-btn" onclick="startGame()">開始挑戰</button>
+            </div>
+
+            <div id="end-scene" class="panel" style="display:none;">
+                <h1 style="color:#ff4444">挑戰結束</h1>
+                <p id="final-score" style="font-size:36px; color:#fff; margin: 10px 0;"></p>
+                
+                <table id="leaderboard">
+                    <thead><tr><th>排名</th><th>姓名</th><th>分數</th><th>日期</th></tr></thead>
+                    <tbody id="leaderboard-body"></tbody>
+                </table>
+
+                <div class="btn-group">
+                    <button class="menu-btn secondary-btn" onclick="goHome()">回主畫面</button>
+                    <button class="menu-btn" onclick="startGame()">重新開始</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreHud = document.getElementById('score-hud');
+        const timerHud = document.getElementById('timer-hud');
+        const abortBtn = document.getElementById('abort-btn');
+        const overlay = document.getElementById('overlay');
+        const startScene = document.getElementById('start-scene');
+        const endScene = document.getElementById('end-scene');
+        const finalScoreText = document.getElementById('final-score');
+        const loadingMsg = document.getElementById('loading-msg');
+
+        const bgMusic = new Audio('marbles-bga1.mp3');
+        bgMusic.loop = true;
+
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const playSound = (type) => {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            if (type === 'hit') {
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(40, audioCtx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+            } else {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(80, audioCtx.currentTime);
+                gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.15);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.15);
+            }
+        };
+
+        const GAME_DURATION = 30;
+        const HEAD_SCORE = 200;
+        const BODY_SCORE = 100;
+        const MISS_PENALTY = 50;
+        const BASE_BODY_WIDTH = 120;
+        const BASE_BODY_HEIGHT = 160;
+        const BASE_HEAD_RADIUS = 35;
+
+        const images = {};
+        let resourceCount = 0;
+        function resourceLoaded() {
+            if (++resourceCount === 3) {
+                loadingMsg.style.display = 'none';
+                startScene.style.display = 'block';
+            }
+        }
+        function loadImage(name, src) {
+            images[name] = new Image();
+            images[name].src = src;
+            images[name].onload = resourceLoaded;
+            images[name].onerror = resourceLoaded;
+        }
+        loadImage('bg', 'bg.png');
+        loadImage('head', 'p1.png');
+        loadImage('body', 'p2.png');
+
+        let score = 0, timeLeft = GAME_DURATION, isPlaying = false;
+        let currentTarget = null, gameLoopId = null, timerIntervalId = null;
+
+        class Target {
+            constructor() {
+                this.z = Math.random() * 0.4 + 0.1;
+                this.scale = this.z;
+                this.bodyW = BASE_BODY_WIDTH * this.scale;
+                this.bodyH = BASE_BODY_HEIGHT * this.scale;
+                this.headR = BASE_HEAD_RADIUS * this.scale;
+                const p = 60;
+                this.x = Math.random() * (canvas.width - this.bodyW - p*2) + p + this.bodyW/2;
+                this.y = Math.random() * (canvas.height - this.bodyH - this.headR*2 - p*2) + p + this.headR*2;
+                this.headCenterY = this.y - this.bodyH/2 - this.headR * 0.6;
+                this.headCenterX = this.x;
+            }
+            draw() {
+                ctx.drawImage(images['body'], this.x - this.bodyW/2, this.y - this.bodyH/2, this.bodyW, this.bodyH);
+                const hW = this.headR * 2.8; 
+                const hH = hW * (images['head'].height / images['head'].width);
+                ctx.drawImage(images['head'], this.headCenterX - hW/2, this.headCenterY - hH/2, hW, hH);
+            }
+            checkHit(mx, my) {
+                const d = Math.sqrt((mx - this.headCenterX)**2 + (my - this.headCenterY)**2);
+                if (d < this.headR) return 2;
+                if (mx > this.x - this.bodyW/2 && mx < this.x + this.bodyW/2 && my > this.y - this.bodyH/2 && my < this.y + this.bodyH/2) return 1;
+                return 0;
+            }
+        }
+
+        function startGame() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            bgMusic.play().catch(e => {});
+
+            score = 0; timeLeft = GAME_DURATION; isPlaying = true;
+            scoreHud.innerText = `分數: ${score}`;
+            overlay.style.display = 'none';
+            startScene.style.display = 'none';
+            endScene.style.display = 'none';
+            abortBtn.style.display = 'block';
+            
+            spawnNextTarget();
+            if (gameLoopId) cancelAnimationFrame(gameLoopId);
+            gameLoopId = requestAnimationFrame(gameLoop);
+            if (timerIntervalId) clearInterval(timerIntervalId);
+            timerIntervalId = setInterval(() => {
+                timeLeft -= 0.1;
+                if (timeLeft <= 0) { timeLeft = 0; endGame(); }
+                timerHud.innerText = `時間: ${timeLeft.toFixed(1)}s`;
+            }, 100);
+        }
+
+        function goHome() {
+            endScene.style.display = 'none';
+            startScene.style.display = 'block';
+            abortBtn.style.display = 'none';
+            score = 0;
+            scoreHud.innerText = `分數: 0`;
+            timerHud.innerText = `時間: 30.0s`;
+        }
+
+        function spawnNextTarget() { currentTarget = new Target(); }
+
+        function gameLoop() {
+            if (!isPlaying) return;
+            ctx.drawImage(images['bg'], 0, 0, canvas.width, canvas.height);
+            if (currentTarget) currentTarget.draw();
+            gameLoopId = requestAnimationFrame(gameLoop);
+        }
+
+        canvas.addEventListener('mousedown', (e) => {
+            if (!isPlaying || !currentTarget) return;
+            const r = canvas.getBoundingClientRect();
+            const mx = e.clientX - r.left, my = e.clientY - r.top;
+            const hit = currentTarget.checkHit(mx, my);
+            if (hit > 0) {
+                playSound('hit');
+                score += (hit === 2) ? HEAD_SCORE : BODY_SCORE;
+                spawnNextTarget();
+            } else {
+                playSound('miss');
+                score -= MISS_PENALTY;
+            }
+            scoreHud.innerText = `分數: ${score}`;
+            scoreHud.style.color = score >= 0 ? '#00ffcc' : '#ff4444';
+        });
+
+        function endGame() {
+            isPlaying = false;
+            clearInterval(timerIntervalId);
+            cancelAnimationFrame(gameLoopId);
+            
+            abortBtn.style.display = 'none';
+            overlay.style.display = 'flex';
+            endScene.style.display = 'block';
+            finalScoreText.innerText = `${score} 分`;
+
+            const currentScores = JSON.parse(localStorage.getItem('aimScores')) || [];
+            
+            // 判斷是否進榜：榜單未滿 5 人 OR 分數大於榜單最後一名
+            const isQualified = currentScores.length < 5 || score > currentScores[currentScores.length - 1].score;
+
+            if (isQualified) {
+                setTimeout(() => {
+                    const playerName = prompt("新紀錄！恭喜進榜，請輸入你的名字：", "菁英射手") || "無名氏";
+                    saveScore(playerName, score);
+                    showLeaderboard();
+                }, 100);
+            } else {
+                showLeaderboard();
+            }
+        }
+
+        function saveScore(name, val) {
+            let s = JSON.parse(localStorage.getItem('aimScores')) || [];
+            s.push({ name: name, score: val, date: new Date().toLocaleDateString() });
+            s.sort((a, b) => b.score - a.score);
+            localStorage.setItem('aimScores', JSON.stringify(s.slice(0, 5)));
+        }
+
+        function showLeaderboard() {
+            const s = JSON.parse(localStorage.getItem('aimScores')) || [];
+            const body = document.getElementById('leaderboard-body');
+            body.innerHTML = s.map((item, i) => 
+                `<tr><td>${i+1}</td><td>${item.name}</td><td>${item.score}</td><td>${item.date}</td></tr>`
+            ).join('') || '<tr><td colspan="4">尚無紀錄</td></tr>';
+        }
+    </script>
+</body>
+</html>
